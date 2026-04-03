@@ -1,0 +1,157 @@
+# HRL-GridMM: Default Configuration
+# All values from paper Sections 3-6.
+
+# ---------------------------------------------------------------------------
+# Market Structure (Section 3.1)
+# ---------------------------------------------------------------------------
+market:
+  venues: ["spot", "perpetual_futures"]
+  delta_max: 0.02                      # BTC, 20% of base allocation (Eq. 1)
+  capital: 10000                       # USDT, split equally spot/futures
+  pairs: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT"]
+  exchanges: ["gate_io", "binance"]
+  maker_fee: -0.00025                  # -0.025% rebate
+  taker_fee: 0.00075                   # 0.075%
+  funding_interval_hours: 8
+
+# ---------------------------------------------------------------------------
+# Macro Agent (Section 4.1) - Transformer Regime Classifier
+# ---------------------------------------------------------------------------
+macro:
+  timescale_seconds: 60                # dt1 = 60s
+  state_dim: [60, 12]                  # 60 one-minute bars x 12 features
+  features:                            # 12 per timestep
+    - normalized_return
+    - log_volume
+    - atr_close_ratio
+    - adx
+    - rsi
+    - funding_rate
+    - basis
+    - ema_ratio
+    - bollinger_pctb
+    - order_flow_imbalance
+    - spread_atr_ratio
+    - lagged_regime
+  n_actions: 6                         # {Mode1,Mode2} x {Cons,Norm,Aggr}
+  transformer:
+    n_layers: 2
+    n_heads: 4
+    d_model: 64
+  hmm_regimes: 4                       # trending-up, trending-down, sideways, high-vol
+  reward: "rolling_5min_sortino"
+
+# ---------------------------------------------------------------------------
+# Meso Agent (Section 4.2) - SAC with Cross-Venue Encoder
+# ---------------------------------------------------------------------------
+meso:
+  timescale_seconds: 10                # dt2 = 10s
+  state_dim: 38                        # 27 microstructure + 7 strategy + 4 auxiliary
+  action_dim: 4                        # [delta, gamma, eta, theta]
+  action_ranges:
+    delta: [0.0003, 0.0020]            # grid spacing 0.03% - 0.20%
+    gamma: [0.0, 1.0]                  # skew intensity
+    eta: [0.0, 0.006]                  # inventory decay (0 to 3*delta_max)
+    theta: [0.5, 2.0]                  # position cap multiplier
+  sac:
+    hidden_dims: [256, 128, 64]        # 3 hidden layers
+    activation: "relu"
+    layer_norm: true
+    auto_alpha: true                   # dual gradient descent
+    replay_buffer_size: 500000
+    batch_size: 256
+    lr: 0.0003
+    gamma_discount: 0.99
+    tau: 0.005
+  reward:                              # Eq. 2
+    lambda1: 0.3                       # inventory penalty
+    lambda2: 1.0                       # drawdown penalty
+    lambda3: 0.1                       # spread penalty
+    tau_dd: 0.03                       # 3% drawdown threshold
+
+# ---------------------------------------------------------------------------
+# Micro Engine (Section 4.4) - Rule-Based Grid Execution
+# ---------------------------------------------------------------------------
+micro:
+  n_grid_levels: 5                     # N=5 per side
+  q_base: 0.01                         # BTC base order size
+  v_shape_alpha: 0.4                   # alpha_q for V-shape sizing
+  grid_reset_drift: 0.003              # reset if centre drifts > 0.3%
+  grid_reset_fill_ratio: 0.70          # reset if > 70% one-sided filled
+  mode_transition_unwind_sec: 300      # 5 min unwind
+  fill_freeze_sec: 30                  # 30s fill freeze on transition
+  circuit_breaker:
+    atr_spike_sigma: 3.0               # ATR > 3*sigma
+    one_sided_fill_halt: 0.60          # > 60% one-sided
+    drawdown_tiers: [0.03, 0.05, 0.08] # tiered cooldowns
+
+# ---------------------------------------------------------------------------
+# TCN Adverse Selection Predictor (Section 4.3)
+# ---------------------------------------------------------------------------
+tcn:
+  input_window_sec: 30                 # 30-second window
+  sample_rate_ms: 100                  # 100ms sampling -> seq_len=300
+  n_features: 8                        # per timestep
+  architecture:
+    n_blocks: 4                        # residual blocks
+    dilations: [1, 2, 4, 8]
+    kernel_size: 3
+    channels: 32
+  output: "sigmoid"                    # p_toxic in [0, 1]
+  training:
+    focal_loss_alpha: 0.75
+    focal_loss_gamma: 2.0
+    toxic_fraction: 0.15               # ~15% of samples
+  auc: 0.823                           # paper result
+
+# ---------------------------------------------------------------------------
+# Data (Section 6.1)
+# ---------------------------------------------------------------------------
+data:
+  train: "2025-11-01 to 2025-12-15"
+  val: "2025-12-16 to 2025-12-31"
+  test: "2026-01-01 to 2026-01-31"
+  live_pilot: "2026-02-12 to 2026-02-21"  # 10-day Gate.io deployment
+
+# ---------------------------------------------------------------------------
+# Training (Section 5)
+# ---------------------------------------------------------------------------
+training:
+  phase1_pretrain_hours: 2             # TCN + Macro supervised
+  phase2_meso_rl_hours: 8             # SAC meso
+  phase3_finetune_hours: 4            # joint macro+meso
+  total_gpu_hours: 14                  # on A100
+  convergence_episodes: 60000
+  n_seeds: 5
+
+# ---------------------------------------------------------------------------
+# Paper Results
+# ---------------------------------------------------------------------------
+paper_results:
+  table3_main:                         # Avg across 4 pairs
+    buy_hold: {asr: 0.83, mdd: 16.5}
+    fixed_grid: {asr: 2.89, mdd: 8.4, dvr: 3.8}
+    as_optimal: {asr: 2.21, mdd: 9.8, dvr: 12.1}
+    grid_oracle: {asr: 3.22, mdd: 5.3, dvr: 2.9}
+    earnhft: {asr: 2.56, mdd: 8.9, dvr: 8.7}
+    macrohft: {asr: 2.82, mdd: 7.5, dvr: 6.2}
+    ppo_grid: {asr: 2.47, mdd: 10.3, dvr: 11.4}
+    sac_flat: {asr: 2.96, mdd: 8.2, dvr: 5.8}
+    hrl_gridmm: {asr: 3.38, mdd: 5.4, dvr: 1.8}
+
+  table4_ablation:                     # BTCUSDT
+    full: {tr: 22.4, asr: 3.62, mdd: 5.1}
+    wo_tcn: {tr: 20.1, asr: 3.21, mdd: 6.4, dasr: -11.3}
+    wo_macro: {tr: 19.8, asr: 3.14, mdd: 6.1, dasr: -13.3}
+    wo_meso: {tr: 18.2, asr: 3.12, mdd: 7.8, dasr: -13.8}
+    wo_hierarchy: {tr: 19.7, asr: 3.08, mdd: 8.3, dasr: -14.9}
+    wo_vshape: {tr: 21.3, asr: 3.42, mdd: 5.6, dasr: -5.5}
+    wo_crossvenue: {tr: 19.4, asr: 3.04, mdd: 6.5, dasr: -16.0}
+
+  table9_live:
+    total_fills: 69142
+    total_volume: 672080
+    total_fees: -27.83
+    net_pnl: 100.56
+    max_dd: -58
+    maker_fill_rate: 0.989
